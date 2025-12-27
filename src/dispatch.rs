@@ -20,15 +20,11 @@ pub trait Dispatcher {
     }
 
     async fn dispatch(&self, endpoint: &str, header_map: HeaderMap) -> Result<String, FinWizError> {
-        tracing::trace!("Dispatching request to: {endpoint}");
+        let url = format!("{}{endpoint}", Self::base_url());
+        tracing::trace!("Dispatching request to: {url}");
 
         // Send the GET request
-        let response = self
-            .client()
-            .get(format!("{}{endpoint}", Self::base_url()))
-            .headers(header_map)
-            .send()
-            .await?;
+        let response = self.client().get(url).headers(header_map).send().await?;
 
         // Extract the status code first
         let status = response.status();

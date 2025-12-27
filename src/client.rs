@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use reqwest::Proxy;
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex;
 
 use crate::{
     client::{
@@ -10,6 +13,7 @@ use crate::{
         },
     },
     dispatch::Dispatcher,
+    progress::ProgressManager,
 };
 
 pub mod error;
@@ -25,6 +29,7 @@ const FINWIZARD_BASE_URL: &str = "https://finviz.com/";
 pub struct FinWizard {
     client: reqwest::Client,
     pub screener: Option<Screener>,
+    progress: Arc<Mutex<ProgressManager>>,
 }
 
 impl Dispatcher for FinWizard {
@@ -38,7 +43,7 @@ impl Dispatcher for FinWizard {
 }
 
 impl FinWizard {
-    pub fn new(socks5: &str) -> Result<Self, FinWizError> {
+    pub fn new(socks5: &str, progress: Arc<Mutex<ProgressManager>>) -> Result<Self, FinWizError> {
         Ok(FinWizard {
             client: reqwest::Client::builder()
                 .proxy(Proxy::all(format!(
@@ -48,30 +53,22 @@ impl FinWizard {
                 .danger_accept_invalid_certs(true)
                 .build()?,
             screener: None,
+            progress,
         })
     }
 
-    pub async fn scrape(&mut self) -> Result<(), FinWizError> {
-        // Scrape the quotes from the screener page
-        self.collect_quotes().await?;
+    pub async fn collect_data(&mut self, file_name: Option<&str>) -> Result<(), FinWizError> {
+        // Set screener object to be used as reference for statement collection
+        self.screener = Some(match file_name {
+            Some(file_name) => Screener::from_file(file_name)?,
+            None => self.create_screener().await?,
+        });
 
-        // Print success message
-        if let Some(screener) = self.screener.as_ref() {
-            tracing::info!("Successfully collected {} quotes", screener.total);
-        }
-
-        // Collect financial statements
-        self.collect_financial_statements().await?;
-        Ok(())
+        // Start collection of financial statements
+        self.collect_financial_statements().await
     }
 
-    pub async fn scrape_from_file(&mut self, file_name: &str) -> Result<(), FinWizError> {
-        self.screener = Some(Screener::from_file(file_name)?);
-        self.collect_financial_statements().await?;
-        Ok(())
-    }
-
-    async fn collect_quotes(&mut self) -> Result<(), FinWizError> {
+    async fn create_screener(&mut self) -> Result<Screener, FinWizError> {
         // Do the initial request
         let doc = self
             .dispatch_html(&Screener::base_url(), headers::screener())
@@ -80,6 +77,7 @@ impl FinWizard {
         // Create a new screener object
         let mut screener = Screener::new(doc)?;
 
+        // Collect quotes until on the last page
         while !screener.on_last_page() {
             // Iterate the selected page
             screener.next_page();
@@ -93,14 +91,11 @@ impl FinWizard {
             screener.update(response)?;
         }
 
-        tracing::info!("All quotes collected for screener");
+        tracing::info!("Successfully collected {} quotes", screener.total);
 
         // Save to a file
         screener.save()?;
-
-        // Add the screener
-        self.screener = Some(screener);
-        Ok(())
+        Ok(screener)
     }
 
     async fn collect_financial_statements(&mut self) -> Result<(), FinWizError> {
@@ -111,8 +106,18 @@ impl FinWizard {
 
         // Iterate through the quotes
         for (index, quote) in screener.quotes.iter_mut().enumerate() {
-            // Collect variables used in logs
             let quote_id = format!("{} ({} of {})", quote.ticker, index + 1, screener.total);
+
+            // Check if ticker should be skipped
+            if self.skip_ticker(&quote.ticker).await {
+                tracing::trace!("Skipping quote {quote_id}");
+                continue;
+            }
+
+            // Activate the progress manager after the first match
+            self.progress.lock().await.activate();
+
+            // Collect variables used in logs
             tracing::debug!("Scraping statements for {quote_id}");
 
             // Clone the referrer link to be used in headers
@@ -126,6 +131,8 @@ impl FinWizard {
             // Skip early if no income statement is found
             if income_statement.is_none() {
                 tracing::warn!("No statements for {quote_id}");
+                // Update the progress with the latest checked ticker
+                self.update_progress(&quote.ticker, true).await;
                 continue;
             }
 
@@ -150,6 +157,9 @@ impl FinWizard {
 
             // Save the quote to a file
             quote.save()?;
+
+            // Update the progress with the latest saved file
+            self.update_progress(&quote.ticker, false).await;
         }
 
         // Put back the screener
@@ -180,5 +190,26 @@ impl FinWizard {
                 Err(FinWizError::from(e))
             }
         }
+    }
+
+    async fn skip_ticker(&self, ticker: &str) -> bool {
+        // Lock the progress manager
+        let progress_guard = self.progress.lock().await;
+
+        match progress_guard.is_active() {
+            // Should not be skipped if the progress manager is active
+            true => return false,
+            // Should not be skipped if the tickers match
+            false => return !progress_guard.ticker_matches(ticker),
+        }
+    }
+
+    async fn update_progress(&self, ticker: &str, skipped: bool) {
+        // Lock the progress manager
+        let mut progress_guard = self.progress.lock().await;
+
+        // Make required changes
+        progress_guard.increment(skipped);
+        progress_guard.set_latest_ticker(ticker);
     }
 }

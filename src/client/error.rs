@@ -7,13 +7,16 @@ pub enum FinWizError {
     Deserialize(#[from] serde_json::Error),
 
     #[error("File error: {0}")]
-    IoError(#[from] std::io::Error),
+    FileError(#[from] std::io::Error),
 
     #[error("Missing field: {0}")]
     MissingField(&'static str),
 
     #[error("No screener configured, needed for this action")]
     MissingScreener,
+
+    #[error("Out of proxies")]
+    OutOfProxies,
 
     #[error("Error parsing: {0}")]
     ParseError(String),

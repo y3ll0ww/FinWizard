@@ -1,9 +1,10 @@
 use tracing_subscriber::EnvFilter;
 
-use crate::proxy::ProxyClient;
+use crate::{client::error::FinWizError, proxy::ProxyClient};
 
 pub mod client;
 pub mod dispatch;
+pub mod progress;
 pub mod proxy;
 
 #[tokio::main]
@@ -14,12 +15,12 @@ async fn main() {
         .with_line_number(true)
         .init();
 
-    match ProxyClient::new().await {
-        Ok(proxies) => {
-            if let Err(e) = proxies.scrape(Some("2025-12-24_screener")).await {
-                tracing::error!("{e}");
-            }
-        }
-        Err(e) => tracing::error!("{e}"),
+    match run(Some("2025-12-26_screener")).await {
+        Ok(success) => tracing::info!("{success}"),
+        Err(error) => tracing::error!("{error}"),
     }
+}
+
+async fn run(optional_file: Option<&str>) -> Result<String, FinWizError> {
+    ProxyClient::new().await?.scrape(optional_file).await
 }

@@ -10,12 +10,11 @@ use crate::client::{error::FinWizError, quote::Quote, screener::Screener};
 
 const PATH_BASE: &str = "out";
 const PATH_SCREENER: &str = "screeners";
-const PATH_QUOTES: &str = "quotes";
 
 impl Screener {
     pub fn from_file(file_name: &str) -> Result<Self, FinWizError> {
         let mut screener = Self::read_file(&format!(
-            "{PATH_SCREENER}/{}.json",
+            "{PATH_SCREENER}/{}",
             file_name.replace(".json", "")
         ))?;
 
@@ -27,7 +26,7 @@ impl Screener {
     pub fn save(&self) -> Result<(), FinWizError> {
         self.write_file(
             PATH_SCREENER,
-            &format!("{}_screener.json", Local::now().date_naive()),
+            &format!("{}_screener", Local::now().date_naive()),
         )
     }
 }
@@ -35,7 +34,7 @@ impl Screener {
 impl Quote {
     pub fn save(&self) -> Result<(), FinWizError> {
         self.write_file(
-            &format!("{}_{PATH_QUOTES}", Local::now().date_naive()),
+            &format!("{}_quotes", Local::now().date_naive()),
             &self.ticker,
         )
     }
@@ -46,7 +45,7 @@ pub trait FileManager {
     where
         Self: Sized + DeserializeOwned,
     {
-        let full_path = format!("{PATH_BASE}/{path}");
+        let full_path = format!("{PATH_BASE}/{path}.json");
         tracing::debug!("Reading file: {full_path}");
 
         // Open the file
@@ -65,7 +64,7 @@ pub trait FileManager {
         Self: Serialize,
     {
         let path = format!("{PATH_BASE}/{path}");
-        let full_path = format!("{path}/{file_name}");
+        let full_path = format!("{path}/{file_name}.json");
 
         tracing::debug!("Creating file: {full_path}");
 

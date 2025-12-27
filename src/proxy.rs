@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use reqwest::header::HeaderMap;
+use tokio::sync::Mutex;
 
 use crate::{
     client::{FinWizard, error::FinWizError},
     dispatch::Dispatcher,
+    progress::ProgressManager,
 };
 
 const PROXY_CLIENT_BASE_URL: &str =
@@ -11,6 +15,7 @@ const PROXY_CLIENT_BASE_URL: &str =
 pub struct ProxyClient {
     client: reqwest::Client,
     proxies: Vec<String>,
+    progress: Arc<Mutex<ProgressManager>>,
 }
 
 impl Dispatcher for ProxyClient {
@@ -31,61 +36,59 @@ impl Default for ProxyClient {
                 .build()
                 .unwrap(),
             proxies: Vec::new(),
+            progress: Arc::new(Mutex::new(ProgressManager::default())),
         }
     }
 }
 
 impl ProxyClient {
     pub async fn new() -> Result<Self, FinWizError> {
+        // Create a mutable default instance of self
         let mut proxy_client = Self::default();
-        proxy_client.get_proxies().await?;
-        Ok(proxy_client)
-    }
 
-    pub async fn get_proxies(&mut self) -> Result<(), FinWizError> {
         // Send request to page with list of proxies
-        let response = self.dispatch("", HeaderMap::new()).await?;
+        let response = proxy_client.dispatch("", HeaderMap::new()).await?;
 
         // Turn into a string vector and add to self
-        self.proxies = response
+        proxy_client.proxies = response
             .lines()
             .map(|proxy| proxy.to_string())
             .collect::<Vec<String>>();
 
-        tracing::trace!("{} proxies added", self.proxies.len());
+        tracing::trace!("Added {} proxies", proxy_client.proxies.len());
 
-        Ok(())
+        Ok(proxy_client)
     }
 
-    pub async fn scrape(&self, file: Option<&str>) -> Result<(), FinWizError> {
+    pub async fn scrape(&self, file: Option<&str>) -> Result<String, FinWizError> {
+        self.progress.lock().await.set_start_time();
+
         // Iterate through the available proxies in the proxy list
         for (index, proxy) in self.proxies.iter().enumerate() {
+            // Register a new proxy attempt in the progress manager
+            self.progress.lock().await.new_proxy_attempt();
+
             tracing::info!(
                 "Attempting next proxy ({}/{}): {proxy}",
                 index + 1,
                 self.proxies.len()
             );
 
-            // Create a new finwizard using the proxy address
-            let mut finwiz = FinWizard::new(proxy)?;
-
-            // Scrape with or without a file
-            let scrape_result = match file {
-                Some(file_name) => finwiz.scrape_from_file(file_name).await,
-                None => finwiz.scrape().await,
-            };
-
-            match scrape_result {
-                Ok(()) => tracing::info!("Process completed"),
-                Err(e) => {
-                    tracing::error!("{e}");
-                    if let FinWizError::IoError(_) = e {
-                        break;
-                    }
-                }
+            // Create a new finwizard using the proxy address and the progress manager
+            match FinWizard::new(proxy, self.progress.clone())?
+                .collect_data(file)
+                .await
+            {
+                Ok(()) => return Ok(self.progress.lock().await.summary()),
+                Err(e) => match e {
+                    // Don't continue only if it's a file error
+                    FinWizError::FileError(_) => return Err(e),
+                    _ => tracing::error!("{e}"),
+                },
             }
         }
 
-        Ok(())
+        // Couldn't finish the process with the available proxies
+        Err(FinWizError::OutOfProxies)
     }
 }
